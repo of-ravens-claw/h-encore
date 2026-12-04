@@ -3,7 +3,11 @@
 #endif
 
 // SceKernelModuleMgr
-#if   FW == 318
+#if   FW >= 310 && FW <= 315
+#define MODULEMGR_BACKTRACE_OFFSET     0x00040 // From .text base
+#define MODULEMGR_SYSCALL_STUB_OFFSET  0x0850D // From .text base
+#define MODULEMGR_SYSCALL_LO_OFFSET    0x00340 // From .data base
+#elif FW == 318
 #define MODULEMGR_BACKTRACE_OFFSET     0x00040 // From .text base
 #define MODULEMGR_SYSCALL_STUB_OFFSET  0x0850D // From .text base
 #define MODULEMGR_SYSCALL_LO_OFFSET    0x0033C // From .data base
@@ -47,7 +51,12 @@
 #endif
 
 // SceSysmem
-#if   FW == 318
+#if   FW >= 310 && FW <= 315
+#define SYSMEM_PRINTF_OFFSET        0x19CF9 // From .text base
+#define SYSMEM_TEXT2DATA_OFFSET     0x258E0 // From .text base
+#define SYSMEM_DATA2BASE_OFFSET     0x00070 // From .data base
+#define SYSMEM_BACKTRACE_PTR_OFFSET 0x0438C // From .data base
+#elif FW == 318
 #define SYSMEM_PRINTF_OFFSET        0x19CF9 // From .text base
 #define SYSMEM_TEXT2DATA_OFFSET     0x25910 // From .text base
 #define SYSMEM_DATA2BASE_OFFSET     0x00070 // From .data base
@@ -77,9 +86,15 @@
 //   To find the function that allocates system calls, find the only function that calls `SceIntrmgrForKernel_B60ACF4B / SceIntrmgrForKernel_B5A665C7`.
 //
 // - SYSMEM_PRINTF_OFFSET - location of `sceKernelPrintf`, |1 for thumb (SceDebugForDriver_391B74B7)
+// - SYSMEM_BACKTRACE_PTR_OFFSET - variable used in `SceDebugForKernel_EFF9962B / SceDebugForKernel_91E7D24F`.
+//
+// 3.50 - 3.74: (AutoClockDown idle context)
 // - SYSMEM_TEXT2DATA_OFFSET - location of `SceSysrootForDriver_4B8C305A` in the export table.
 // - SYSMEM_DATA2BASE_OFFSET - location of `SceSysrootForDriver_4B8C305A`
-// - SYSMEM_BACKTRACE_PTR_OFFSET - variable used in `SceDebugForKernel_EFF9962B / SceDebugForKernel_91E7D24F`.
+//
+// 3.10 - 3.36: (__stack_chk_guard):
+// - SYSMEM_TEXT2DATA_OFFSET - location of `SceSysclibForDriver_99EEBD1F` in the export table.
+// - SYSMEM_DATA2BASE_OFFSET - location of `SceSysclibForDriver_99EEBD1F`
 
 // NIDs that were changed in 3.63+
 #if   FW <= 361

@@ -263,12 +263,13 @@ void* find_import(module_info_t* mod, uint32_t lnid, uint32_t fnid)
 static int (*sceKernelPrintf)(const char* fmt, ...) = NULL;
 #endif
 
-static unsigned (*orig_sceSblAuthMgrAuthHeader_SceKernelModulemgr_imp)(unsigned a1, unsigned a2, unsigned a3, unsigned a4) = NULL;
-static unsigned (*orig_sceSblAuthMgrSetupAuthSegment_SceKernelModulemgr_imp)(unsigned a1, unsigned a2) = NULL;
-static unsigned (*orig_sceSblAuthMgrAuthSegment_SceKernelModulemgr_imp)(unsigned a1, unsigned a2, unsigned a3) = NULL;
+// SceSblAuthMgr
+static int (*sceSblAuthMgrAuthHeader)(int handle, const void* self_header_addr, SceSize self_header_size, void* auth_info) = NULL;
+static int (*sceSblAuthMgrSetupAuthSegment)(int handle, SceUInt32 segment_number) = NULL;
+static int (*sceSblAuthMgrAuthSegment)(int handle, void* buffer, SceSize len) = NULL;
 
 // SceKernelModulemgr
-static int (*sceKernelGetModuleList)(SceUID pid, int flags1, int flags2, SceUID* pModuleIds, SceSize* pNumModules) = NULL; // guessed name.
+static int (*sceKernelGetModuleList)(SceUID pid, SceUInt32 flags, SceUInt32 type, SceUID* pModuleIds, SceSize* pNumModules) = NULL; // guessed name.
 static int (*sceKernelGetModuleInfo)(SceUID pid, SceUID moduleId, SceKernelModuleInfo* pInfo) = NULL; // guessed name.
 static SceUID (*sceKernelLoadModule)(const char* moduleFileName, SceUInt32 flags, const SceKernelLoadModuleOpt* pOpt) = NULL;
 static int (*sceKernelStartModule)(SceUID uid, SceSize args, const void* argp, SceUInt32 flags, const SceKernelStartModuleOpt* pOpt, int* pRes) = NULL;
@@ -288,7 +289,7 @@ static SceSSize (*sceIoWrite)(SceUID fd, const void* data, SceSize size) = NULL;
 static int (*sceIoClose)(SceUID fd) = NULL;
 
 // SceAppMgr
-static int (*sceAppMgrLaunchAppByPath)(const char* path, const char* args, SceSize arg_size, unsigned int type, SceAppMgrLaunchParam* pParam, void*) = NULL;
+static int (*sceAppMgrLaunchAppForDebugger)(const char* path, const char* args, SceSize arg_size, unsigned int type, SceAppMgrLaunchParam* pParam, void*) = NULL;
 
 // SceKernelThreadmgr
 static SceUID (*sceKernelCreateThread)(const char* pName, SceKernelThreadEntry entry, SceInt32 initPriority, SceSize stackSize, SceUInt32 attr, SceInt32 cpuAffinityMask, const SceKernelThreadOptParam* pOptParam) = NULL;
@@ -322,9 +323,11 @@ static SceUIntPtr netps_data = 0;
 
 // save the block id of our own memory
 static SceUID g_rx_block = 0;
-static int* syscall_lo = NULL;
-static void* syscall_stub = NULL;
-static int syscall_id = 0;
+
+static SceUInt32* syscall_lo = NULL;
+static SceUInt32  syscall_id = 0;
+static void*      syscall_stub = NULL;
+static SceUInt32  orig_syscall_id = 0;
 
 #ifdef DONT_LOAD_TAIHEN_TWICE
 static SceBool has_taihen = SCE_FALSE;
@@ -365,7 +368,7 @@ static int logg(const void* buffer, int length)
 	return SCE_OK;
 }
 #else
-#define FLOG(...)
+#define FLOG(fmt, ...)
 #endif
 
 SceBool hook_sceSblAIMgrIsCEX_SceNpDrm_imp(void)
@@ -389,6 +392,7 @@ SceBool hook_sceSblAIMgrIsCEX_SceAppMgr_imp(void)
 	return SCE_FALSE;
 }
 
+// We hook the SceSblACMgrForDriver export, not the SceSblACMgrForKernel one.
 SceBool hook_sceSblACMgrIsDevelopmentMode_SceAppMgr_imp(void)
 {
 	return SCE_TRUE;
@@ -400,49 +404,48 @@ SceBool hook_SceProcessmgrForDriver_C715591F_SceAppMgr_imp(void)
 }
 
 // setup file decryption
-unsigned hook_sceSblAuthMgrAuthHeader_SceKernelModulemgr_imp(unsigned a1, unsigned a2, unsigned a3, unsigned a4)
+int hook_sceSblAuthMgrAuthHeader_SceKernelModulemgr_imp(int handle, const void* self_header_addr, SceSize self_header_size, void* auth_info)
 {
-	LOG("sceSblAuthMgrAuthHeader_hook(0x%08X, 0x%08X, 0x%08X, 0x%08X)", a1, a2, a3, a4);
-	FLOG("sceSblAuthMgrAuthHeader_hook(0x%08X, 0x%08X, 0x%08X, 0x%08X)", a1, a2, a3, a4);
+	LOG("sceSblAuthMgrAuthHeader_hook(%d, %p, %u, %p)", handle, self_header_addr, self_header_size, auth_info);
+	FLOG("sceSblAuthMgrAuthHeader_hook(%d, %p, %u, %p)", handle, self_header_addr, self_header_size, auth_info);
 
-	unsigned res = orig_sceSblAuthMgrAuthHeader_SceKernelModulemgr_imp(a1, a2, a3, a4);
-	LOG("sceSblAuthMgrAuthHeader_orig returned: 0x%08X", res);
-	FLOG("sceSblAuthMgrAuthHeader_orig returned: 0x%08X", res);
-	unsigned* somebuf = (unsigned*)a4;
+	unsigned int res = (unsigned int)sceSblAuthMgrAuthHeader(handle, self_header_addr, self_header_size, auth_info);
+	LOG("sceSblAuthMgrAuthHeader returned: 0x%08X", res);
+	FLOG("sceSblAuthMgrAuthHeader returned: 0x%08X", res);
 
 	if (res == 0x800F0624 || res == 0x800F0616 || res == 0x800F0024 || (res >= 0x800F0B30 && res <= 0x800F0B3F))
 	{
 		DACR_OFF(g_homebrew_decrypt = SCE_TRUE);
-		somebuf[42] = 0x40; // Known to work on 1.60-3.74, probably never changed...?
+		*(uint32_t*)(auth_info + 0xA8) = 0x40; // Known to work on 1.60-3.74, probably never changed...?
 		return SCE_OK;
 	}
 
 	DACR_OFF(g_homebrew_decrypt = SCE_FALSE);
-	return res;
+	return (int)res;
 }
 
 // setup output buffer
-unsigned hook_sceSblAuthMgrSetupAuthSegment_SceKernelModulemgr_imp(unsigned a1, unsigned a2)
+int hook_sceSblAuthMgrSetupAuthSegment_SceKernelModulemgr_imp(int handle, SceUInt32 segment_number)
 {
-	LOG("sceSblAuthMgrSetupAuthSegment_hook(0x%08X, 0x%08X) hb=%d", a1, a2, g_homebrew_decrypt);
-	FLOG("sceSblAuthMgrSetupAuthSegment_hook(0x%08X, 0x%08X) hb=%d", a1, a2, g_homebrew_decrypt);
+	LOG("sceSblAuthMgrSetupAuthSegment_hook(%d, %d) hb=%d", handle, segment_number, g_homebrew_decrypt);
+	FLOG("sceSblAuthMgrSetupAuthSegment_hook(%d, %d) hb=%d", handle, segment_number, g_homebrew_decrypt);
 
 	if (g_homebrew_decrypt == SCE_TRUE)
 		return 2; // always compressed!
 
-	return orig_sceSblAuthMgrSetupAuthSegment_SceKernelModulemgr_imp(a1, a2);
+	return sceSblAuthMgrSetupAuthSegment(handle, segment_number);
 }
 
 // decrypt
-unsigned hook_sceSblAuthMgrAuthSegment_SceKernelModulemgr_imp(unsigned a1, unsigned a2, unsigned a3)
+int hook_sceSblAuthMgrAuthSegment_SceKernelModulemgr_imp(int handle, void* buffer, SceSize len)
 {
-	LOG("sceSblAuthMgrAuthSegment_hook(0x%08X, 0x%08X, 0x%08X) hb=%d", a1, a2, a3, g_homebrew_decrypt);
-	FLOG("sceSblAuthMgrAuthSegment_hook(0x%08X, 0x%08X, 0x%08X) hb=%d", a1, a2, a3, g_homebrew_decrypt);
+	LOG("sceSblAuthMgrAuthSegment_hook(%d, %p, %u) hb=%d", handle, buffer, len, g_homebrew_decrypt);
+	FLOG("sceSblAuthMgrAuthSegment_hook(%d, %p, %u) hb=%d", handle, buffer, len, g_homebrew_decrypt);
 
 	if (g_homebrew_decrypt == SCE_TRUE)
 		return SCE_OK;
 
-	return orig_sceSblAuthMgrAuthSegment_SceKernelModulemgr_imp(a1, a2, a3);
+	return sceSblAuthMgrAuthSegment(handle, buffer, len);
 }
 
 static SceBool has_sigpatches = SCE_FALSE;
@@ -777,7 +780,7 @@ void cleanup_memory(void)
 	sceKernelRegisterSyscall(syscall_id + 3, syscall_stub);
 	sceKernelRegisterSyscall(syscall_id + 4, syscall_stub);
 	if ((*syscall_lo) == (syscall_id + 5))
-		*syscall_lo = syscall_id;
+		*syscall_lo = orig_syscall_id;
 
 	LOG("freeing executable memory");
 	FLOG("freeing executable memory");
@@ -793,6 +796,14 @@ int mount_savedata(SceUID pid)
 	int info_offset = 0;
 	switch (appmgr_info->module_nid)
 	{
+		case 0xBE7342AE: // 3.10
+		case 0xD33B5093: // 3.12
+		case 0x3EEDF398: // 3.15
+			sceAppMgrFindProcessInfoByPid = (void*)(appmgr_code + 0x3D89);
+			sceAppMgrMountById = (void*)(appmgr_code + 0x1CB21);
+			info_offset = 0x578;
+			break;
+
 		case 0x97A7FDCC: // 3.18
 			sceAppMgrFindProcessInfoByPid = (void*)(appmgr_code + 0x3DC9);
 			sceAppMgrMountById = (void*)(appmgr_code + 0x1CB79);
@@ -881,7 +892,7 @@ int mount_savedata(SceUID pid)
 
 // Install path and arguments
 const char launch_path[] = "ux0:data/bootstrap.self";
-const char launch_args[] = "\0\0\0\0-nonsuspendable\0-livearea_off\0";
+const char launch_args[] = "\0\0\0-nonsuspendable\0-livearea_off\0";
 
 int thread_main(SceSize args, void* argp)
 {
@@ -914,9 +925,9 @@ int thread_main(SceSize args, void* argp)
 		param.attr = 0;
 		LOG("Launching bootstrap, me @ 0x%04X...", syscall_id);
 		FLOG("Launching bootstrap, me @ 0x%04X...", syscall_id);
-		ret = sceAppMgrLaunchAppByPath(launch_path, real_args, sizeof(launch_args), 0, &param, NULL);
-		LOG("sceAppMgrLaunchAppByPath: 0x%08X", ret);
-		FLOG("sceAppMgrLaunchAppByPath: 0x%08X", ret);
+		ret = sceAppMgrLaunchAppForDebugger(launch_path, real_args, sizeof(launch_args), 0, &param, NULL);
+		LOG("sceAppMgrLaunchAppForDebugger: 0x%08X", ret);
+		FLOG("sceAppMgrLaunchAppForDebugger: 0x%08X", ret);
 	}
 
 	if (ret < 0)
@@ -1053,9 +1064,9 @@ void resolve_imports(SceUIntPtr sysmem_base)
 	LOG("threadmgr_info: 0x%08X | sblauthmgr_info: 0x%08X | scenpdrm_info: 0x%08X | sblacmgr_info: 0x%08X", threadmgr_info, sblauthmgr_info, scenpdrm_info, sblacmgr_info);
 
 	DACR_OFF(
-		orig_sceSblAuthMgrAuthHeader_SceKernelModulemgr_imp = find_export(sblauthmgr_info, 0xF3411881);
-		orig_sceSblAuthMgrSetupAuthSegment_SceKernelModulemgr_imp = find_export(sblauthmgr_info, 0x89CCDA2C);
-		orig_sceSblAuthMgrAuthSegment_SceKernelModulemgr_imp = find_export(sblauthmgr_info, 0xBC422443);
+		sceSblAuthMgrAuthHeader = find_export(sblauthmgr_info, 0xF3411881);
+		sceSblAuthMgrSetupAuthSegment = find_export(sblauthmgr_info, 0x89CCDA2C);
+		sceSblAuthMgrAuthSegment = find_export(sblauthmgr_info, 0xBC422443);
 
 		sceKernelIcacheInvalidateRange = find_export(sysmem_info, SYSMEM_ICACHEINVALIDATERANGE_NID);
 		sceKernelDcacheCleanRangeForL1WBWA = find_export(sysmem_info, 0x9CB9F0CE);
@@ -1072,13 +1083,18 @@ void resolve_imports(SceUIntPtr sysmem_base)
 		sceIoClose = find_export(iofilemgr_info, 0xF99DD8A3);
 		sceIoWrite = find_export(iofilemgr_info, 0x21EE91F0);
 
-		sceAppMgrLaunchAppByPath = find_export(appmgr_info, 0xB0A37065);
+		// This is meant to be used with a debugger attached...
+		// This explains why we need to hook a function to return 0, otherwise the console reboots...
+		// TODO: Is there an alternative function we can use instead?
+		sceAppMgrLaunchAppForDebugger = find_export(appmgr_info, 0xB0A37065);
 		
 		sceKernelCreateThread = find_export(threadmgr_info, 0xC6674E7D);
 		sceKernelStartThread = find_export(threadmgr_info, 0x21F5419B);
 		sceKernelExitDeleteThread = find_export(threadmgr_info, 0x1D17DECF);
+
 		sceKernelGetProcessInfo = find_export(processmgr_info, 0x0AFF3EAE);
 		sceKernelGetRemoteKPLS = find_export(processmgr_info, 0xAF80F39C);
+
 		sceSblACMgrIsDevelopmentMode = find_export(sblacmgr_info, 0xE87D1777);
 
 #ifdef FILE_LOGGING
@@ -1087,7 +1103,8 @@ void resolve_imports(SceUIntPtr sysmem_base)
 	);
 
 	DACR_OFF(
-		syscall_lo = (int*)(modulemgr_data + MODULEMGR_SYSCALL_LO_OFFSET);
+		syscall_lo = (SceUInt32*)(modulemgr_data + MODULEMGR_SYSCALL_LO_OFFSET);
+		orig_syscall_id = *syscall_lo;
 		syscall_id = (*syscall_lo & 0xFFF) | 1; // id must not be x00
 		syscall_stub = (void*)(modulemgr_base + MODULEMGR_SYSCALL_STUB_OFFSET);
 	);
